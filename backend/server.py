@@ -401,7 +401,34 @@ async def match_single(query: str, index: List[Dict],
                         "via": "llm"}
         return None
 
-    # No explicit brand → fall back to global search and LLM over preferred + global
+    # If a CATEGORY matched but none of its configured priority brands had a
+    # confident match, the admin explicitly said "use this brand list" —
+    # try LLM scoped to those brands and otherwise return None. Do NOT leak
+    # to other brands via a global fallback.
+    if ordered_brands:
+        candidates: List[Dict] = []
+        seen_ids = set()
+        for bn in ordered_brands:
+            subset = by_brand.get(bn, [])
+            choices = [it["search_text"] for it in subset]
+            if not choices:
+                continue
+            top = process.extract(effective_query, choices,
+                                  scorer=fuzz.token_set_ratio, limit=5)
+            for _, _, i in top:
+                pid = subset[i]["product"]["id"]
+                if pid not in seen_ids:
+                    seen_ids.add(pid)
+                    candidates.append(subset[i])
+        if candidates:
+            llm_idx = await llm_disambiguate(query, candidates[:10])
+            if llm_idx is not None:
+                return {**candidates[llm_idx],
+                        "score": best_below["score"] if best_below else 0,
+                        "via": "llm"}
+        return None
+
+    # No explicit brand AND no category detected → global fallback
     full_r = _match_in_subset(effective_query, index)
     if full_r:
         idx, score = full_r
@@ -419,17 +446,9 @@ async def match_single(query: str, index: List[Dict],
             seen_ids.add(pid)
             candidates.append(c)
 
-    for bn in ordered_brands:
-        subset = by_brand.get(bn, [])
-        choices = [it["search_text"] for it in subset]
-        if not choices:
-            continue
-        top = process.extract(effective_query, choices, scorer=fuzz.token_set_ratio, limit=3)
-        for _, _, i in top:
-            _add(subset[i])
     choices = [it["search_text"] for it in index]
     if choices:
-        top = process.extract(effective_query, choices, scorer=fuzz.token_set_ratio, limit=5)
+        top = process.extract(effective_query, choices, scorer=fuzz.token_set_ratio, limit=10)
         for _, _, i in top:
             _add(index[i])
 

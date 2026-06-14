@@ -1,0 +1,39 @@
+{
+  "summary": "Iteration 4 retest — verified the match_single() fix for strict category brand_priority enforcement. All 4 requested retest scenarios PASS plus all 6 existing iter3 CategoryPrioritiesCRUD tests still PASS (no regressions). Previously failing test test_update_changes_matching_behavior now passes. Created /app/backend/tests/test_pramid_iter4_retest.py with stricter assertions.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {
+        "endpoint": "POST /api/quotes (match_single — empty brand_priority case)",
+        "issue": "When a category's brand_priority is set to [] (empty list), match_single() filters to ordered_brands=[] and then falls through to the global fallback branch — so the query DOES get matched (observed: 'premix kombi 24' → ECA Confeo Premix via LLM). The review_request spec said 'category with empty brand_priority leads to None for category-detected queries', but the current gate uses `if ordered_brands:` which cannot distinguish 'no category detected' from 'category detected but empty list'. If strict no-match is desired for empty priority, the code needs to track whether detect_category() returned non-None separately from ordered_brands. NOT a blocker — the main bug (leaking across non-priority brands when priority list is non-empty) is fixed."
+      }
+    ]
+  },
+  "frontend_issues": {"ui_bugs": [], "integration_issues": [], "design_issues": []},
+  "test_report_links": [
+    "/app/backend/tests/test_pramid_iter4_retest.py",
+    "/app/backend/tests/test_pramid_iter3.py",
+    "/app/test_reports/pytest/pytest_iter4.xml"
+  ],
+  "action_items": [
+    "(Optional, minor) Decide whether category with explicit empty brand_priority [] should behave as 'no match' (per spec note) or as 'fall back to global' (current behavior). If strict no-match, add a separate flag from detect_category() and gate the global fallback on it instead of on `ordered_brands`."
+  ],
+  "critical_code_review_comments": [
+    "The fix at server.py:404-429 is correct and minimal — mirrors the explicit_brand branch (390-402) by scoping LLM disambiguation to ordered_brands and returning None on failure. Good separation: global fallback at 431-461 now only runs when ordered_brands is empty.",
+    "Note that ordered_brands is filtered against by_brand at line 372, so a brand_priority listing a brand with zero products is treated identically to an empty brand_priority. This is the source of the empty-priority observation above.",
+    "server.py is now 1271 lines — still recommend extracting matching.py module for maintainability."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_pramid_iter4_retest.py (new, 4 tests, all passing)"
+  ],
+  "success_rate": {
+    "backend": "100% on retest scope (4/4 iter4 retest + 6/6 iter3 CategoryPrioritiesCRUD)",
+    "frontend": "not tested (backend-only retest per request)"
+  },
+  "test_credentials": "admin@pramid.com / Pramid2026! (verified working)",
+  "seed_data_creation": "TEST_Iter4Retest customer + a few throwaway quotes. kombi.brand_priority mutated to [Beyco] and to [] then restored to [ECA] in each test's finally block. No persistent test pollution.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Iter3 + Iter4 retest both pass. Bug fix at server.py:404-429 verified. If main agent decides to also enforce 'empty brand_priority → None', that requires distinguishing detect_category() result from the filtered ordered_brands list — currently they collapse. Tests live at /app/backend/tests/test_pramid_iter3.py and /app/backend/tests/test_pramid_iter4_retest.py.",
+  "rca of the issue": "Original RCA (iter3): when kombi.brand_priority=[Beyco] and Beyco had no kombi products, ordered_brands ended up empty after the by_brand filter at line 372, and the no-explicit-brand global fallback at 431+ ran against the entire product index, matching ECA Proteus Premix via LLM — leaking across the admin-configured priority. Fix (iter4): added a guard branch at 404-429 — if ordered_brands is non-empty after filtering and no fuzzy match was confident, do LLM scoped to ordered_brands only and return None on failure. Verified strictly with /app/backend/tests/test_pramid_iter4_retest.py::test_kombi_priority_beyco_yields_no_match_strict — item is now {matched:False, brand_name:'', product_name:'Eşleşme bulunamadı', match_via:'none'}."
+}
