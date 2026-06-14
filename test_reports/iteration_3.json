@@ -1,0 +1,45 @@
+{
+  "summary": "Iteration 3 — tested NEW category-priorities CRUD, public /products/search, manual-match endpoint, DB-driven category logic, and the new admin Kategori Öncelikleri page + customer Manuel Eşleştirme dialog. 14/15 backend tests pass. 1 backend logic bug found: when an admin changes a category's brand_priority (e.g. kombi from [ECA] to [Beyco]) and the customer query has no explicit brand, the matcher STILL leaks to ECA via the global LLM fallback — violating the spec ('should match in Beyco or return None'). Frontend admin categories page works fully (4 seeded cards, keyword pills, #1/#2 badges, add/delete dialog, ↑/↓ reorder persists across reload, X-remove & + re-add). Customer manual-match dialog works end-to-end (prefilled search, 15 results for 'premix', confirm replaces row, summary cards & totals recalculate, success toast shown, line now matched to ECA Confeo Premix at correct ₺71.920 cash / ₺80.600 card / ₺124.000 list).",
+  "backend_issues": {
+    "critical": [
+      {
+        "endpoint": "POST /api/quotes (matching logic in match_single)",
+        "issue": "Category brand_priority is not enforced when the user did NOT name a brand. When kombi.brand_priority is changed to [Beyco] and Beyco has no kombi products, match_single() falls through to the GLOBAL fuzzy/LLM search at server.py line 404-439, which then matches ECA Proteus Premix anyway. Spec says: 'should match in Beyco (or return None if Beyco has no kombi product)'. Fix: when detect_category() returns a category and ordered_brands is non-empty, the function should behave like the explicit_brand branch — try fuzzy in those brands, try LLM in those brands, then return None. Do NOT do a global fallback that includes brands NOT in the configured priority list.",
+        "priority": "HIGH"
+      }
+    ],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_pramid_iter3.py",
+    "/app/test_reports/pytest/pytest_iter3.xml"
+  ],
+  "action_items": [
+    "Fix match_single() so that when a category brand_priority is configured, the global fallback is constrained to those brands only (or returns None). Current behavior leaks to ECA when kombi priority is set to [Beyco]. See server.py lines 404-439."
+  ],
+  "critical_code_review_comments": [
+    "server.py:404-439 is the source of the brand-priority bypass: 'No explicit brand → fall back to global search and LLM over preferred + global' includes the entire index in `process.extract` candidates, defeating the admin-configured brand_priority. The explicit_brand branch (lines 390-402) does the right thing — mirror that logic for the category branch.",
+    "server.py is now 1252 lines — past the 700-line guideline. Recommend extracting matching.py and exports.py modules.",
+    "CategoriesView.jsx (387 lines) is OK in size but the add brand chip uses .first which is positional — Playwright tests had to work around this. The chip should probably be scoped to its parent card via data-testid (e.g. admin-category-{key}-add-{brand}).",
+    "POST /api/admin/category-priorities returns 200 instead of 201 for resource creation — minor REST conformance issue (existing convention in this codebase).",
+    "verify_admin uses HTTPBearer with auto_error=True so requests with no Authorization header return 403 not 401 — tests adjusted to accept both."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_pramid_iter3.py (new — 15 tests, 14 passing)"
+  ],
+  "success_rate": {
+    "backend": "93% (14/15) — 1 failure exposes the matching-logic bug above",
+    "frontend": "100% on all asserted iter3 flows (admin categories CRUD + reorder + remove/add + customer manual-match dialog with summary recalc)"
+  },
+  "test_credentials": "admin@pramid.com / Pramid2026! (verified). Customer: no auth.",
+  "seed_data_creation": "Tests create TEST_Iter3 customer and a few throwaway quotes. New category 'test_kategori' created and immediately deleted in both backend and frontend tests. category_priorities collection is restored to the 4 seeded defaults at the end of every test run.",
+  "retest_needed": true,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Iter3 suite at /app/backend/tests/test_pramid_iter3.py covers: 4 seeded categories, CRUD with duplicate-key 400, brand_priority change DOES affect matching (CURRENTLY FAILING — bug), public /products/search (no auth, q='', brand_id, fuzzy), manual match happy path with persistence verification via /admin/quotes/{id}, 400 on bad idx, 404 on bad product, 404 on missing quote, and DB-only matching (delete-all → global fallback → restore). After the matching bug is fixed, test_update_changes_matching_behavior should pass without changes. testIds used in playwright: admin-nav-categories, admin-add-category-btn, admin-category-{key}-priority-{i}, admin-category-delete-{key}, admin-category-edit-{key}, manual-match-open-btn-{i}, manual-match-search-input, manual-match-results-list, manual-match-result-{productId}, manual-match-confirm-btn. The dialog Add-Category brand-toggle 'Kalde'/'Beyco' uses generic <button> (no data-testid) so Playwright uses dialog-scoped text selector.",
+  "rca of the issue": "When detect_category() finds kombi and brand_priority=['Beyco'], match_single() loops Beyco subset (no products → empty), then because explicit_brand is None it executes the no-explicit-brand fallback path: process.extract over the full index (lines 430-434), adding ECA/Kalde/Pipelife/Beyco candidates, then LLM picks ECA Proteus Premix. Mitigation: gate the global fallback by `if not ordered_brands` — i.e. only fall back globally when NO category was detected. When a category WAS detected but its configured brands yielded nothing, return None (the admin explicitly said: use this brand list)."
+}

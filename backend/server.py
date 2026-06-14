@@ -137,6 +137,36 @@ class MappingRequest(BaseModel):
     sheet_name: Optional[str] = None
 
 
+class CategoryPriority(BaseModel):
+    id: str = Field(default_factory=_id)
+    key: str  # internal slug (e.g. "kombi")
+    label: str  # display name (e.g. "Kombi & Yoğuşmalı")
+    keywords: List[str] = Field(default_factory=list)
+    brand_priority: List[str] = Field(default_factory=list)  # ordered brand names
+    sort_order: int = 0
+    created_at: str = Field(default_factory=_now)
+
+
+class CategoryPriorityCreate(BaseModel):
+    key: str
+    label: str
+    keywords: List[str] = Field(default_factory=list)
+    brand_priority: List[str] = Field(default_factory=list)
+    sort_order: int = 0
+
+
+class CategoryPriorityUpdate(BaseModel):
+    key: Optional[str] = None
+    label: Optional[str] = None
+    keywords: Optional[List[str]] = None
+    brand_priority: Optional[List[str]] = None
+    sort_order: Optional[int] = None
+
+
+class ManualMatchRequest(BaseModel):
+    product_id: str
+
+
 # ---------- Auth ----------
 def create_token(payload: dict) -> str:
     payload = {**payload, "exp": datetime.now(timezone.utc) + timedelta(hours=12)}
@@ -178,28 +208,45 @@ def parse_line(raw: str) -> Dict[str, Any]:
 
 
 # ---------- Matching ----------
-# Category detection — keyword patterns mapped to a category key
-CATEGORY_KEYWORDS: List[tuple] = [
-    ("kombi", ["kombi", "premix", "konvansiyonel"]),
-    ("vana", ["vana", "valve"]),
-    ("radyator", ["radyatör", "radyator", "havlupan", "panel rad"]),
-    ("boru", ["pprc", "boru", "dirsek", "pp-r", "ppr"]),
+# Fallback defaults — used only to seed the DB on first launch.
+DEFAULT_CATEGORIES: List[Dict[str, Any]] = [
+    {
+        "key": "kombi", "label": "Kombi",
+        "keywords": ["kombi", "premix", "konvansiyonel"],
+        "brand_priority": ["ECA"],
+        "sort_order": 1,
+    },
+    {
+        "key": "vana", "label": "Vana",
+        "keywords": ["vana", "valve"],
+        "brand_priority": ["Kalde", "Beyco"],
+        "sort_order": 2,
+    },
+    {
+        "key": "radyator", "label": "Radyatör",
+        "keywords": ["radyatör", "radyator", "havlupan", "panel rad"],
+        "brand_priority": ["Beyco"],
+        "sort_order": 3,
+    },
+    {
+        "key": "boru", "label": "Boru / PPRC",
+        "keywords": ["pprc", "boru", "dirsek", "pp-r", "ppr"],
+        "brand_priority": ["Kalde", "Pipelife"],
+        "sort_order": 4,
+    },
 ]
 
-# Default brand priority by category (used only if user did not name a brand)
-DEFAULT_BRAND_PRIORITY: Dict[str, List[str]] = {
-    "kombi": ["ECA"],
-    "vana": ["Kalde", "Beyco"],
-    "radyator": ["Beyco"],
-    "boru": ["Kalde", "Pipelife"],
-}
+
+async def _load_categories() -> List[Dict[str, Any]]:
+    docs = await db.category_priorities.find({}, {"_id": 0}).sort("sort_order", 1).to_list(1000)
+    return docs
 
 
-def detect_category(query: str) -> Optional[str]:
+def detect_category(query: str, categories: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     q = query.lower()
-    for cat, kws in CATEGORY_KEYWORDS:
-        for kw in kws:
-            if kw in q:
+    for cat in categories:
+        for kw in cat.get("keywords", []):
+            if kw and kw.lower() in q:
                 return cat
     return None
 
@@ -207,7 +254,6 @@ def detect_category(query: str) -> Optional[str]:
 def detect_brand_in_query(query: str, brand_names: List[str]) -> Optional[str]:
     q = query.lower()
     for bn in brand_names:
-        # word-boundary aware check
         if re.search(rf"\b{re.escape(bn.lower())}\b", q):
             return bn
     return None
@@ -293,11 +339,12 @@ def _match_in_subset(query: str, subset: List[Dict]) -> Optional[tuple]:
     return idx, score
 
 
-async def match_single(query: str, index: List[Dict]) -> Optional[Dict]:
+async def match_single(query: str, index: List[Dict],
+                       categories: List[Dict[str, Any]]) -> Optional[Dict]:
     """
     Brand-priority-aware matching.
     1. If the customer typed a brand name → search ONLY within that brand.
-    2. Otherwise detect category and walk DEFAULT_BRAND_PRIORITY in order.
+    2. Otherwise detect category and walk the admin-configured brand priority.
     3. As a fallback, match against the full index.
     A match is accepted only if fuzzy score >= 78. Below that we ask the LLM
     on a focused candidate list. If LLM also can't decide, returns None
@@ -316,14 +363,13 @@ async def match_single(query: str, index: List[Dict]) -> Optional[Dict]:
     explicit_brand = detect_brand_in_query(query, all_brands)
     effective_query = strip_brand_from_query(query, explicit_brand) if explicit_brand else query
 
-    # Build ordered list of brand buckets to try
     ordered_brands: List[str] = []
     if explicit_brand:
         ordered_brands = [explicit_brand]
     else:
-        cat = detect_category(effective_query)
+        cat = detect_category(effective_query, categories)
         if cat:
-            ordered_brands = [b for b in DEFAULT_BRAND_PRIORITY.get(cat, []) if b in by_brand]
+            ordered_brands = [b for b in cat.get("brand_priority", []) if b in by_brand]
 
     # Try each preferred brand in order — accept first one above threshold
     best_below: Optional[Dict] = None  # remember the highest-scoring sub-threshold match
@@ -417,12 +463,13 @@ def calc_item(product: Dict, brand: Dict, qty: float, list_price: float) -> Dict
 
 async def build_quote_items(lines: List[str]) -> Dict:
     index = await load_product_index()
+    categories = await _load_categories()
     items = []
     for raw in lines:
         parsed = parse_line(raw)
         if not parsed["query"]:
             continue
-        match = await match_single(parsed["query"], index)
+        match = await match_single(parsed["query"], index, categories)
         if match:
             p = match["product"]
             b = match["brand"]
@@ -1016,6 +1063,129 @@ async def admin_quote_detail(quote_id: str, _=Depends(verify_admin)):
     return q
 
 
+# ---------- Category Priorities (admin) ----------
+@api.get("/admin/category-priorities", response_model=List[CategoryPriority])
+async def admin_list_categories(_=Depends(verify_admin)):
+    return await _load_categories()
+
+
+@api.post("/admin/category-priorities", response_model=CategoryPriority)
+async def admin_create_category(payload: CategoryPriorityCreate, _=Depends(verify_admin)):
+    if await db.category_priorities.find_one({"key": payload.key}):
+        raise HTTPException(400, "Bu anahtar zaten kullanılıyor")
+    c = CategoryPriority(**payload.model_dump())
+    await db.category_priorities.insert_one(c.model_dump())
+    return c
+
+
+@api.put("/admin/category-priorities/{cat_id}", response_model=CategoryPriority)
+async def admin_update_category(cat_id: str, payload: CategoryPriorityUpdate,
+                                _=Depends(verify_admin)):
+    update = {k: v for k, v in payload.model_dump().items() if v is not None}
+    if not update:
+        raise HTTPException(400, "Güncellenecek alan yok")
+    res = await db.category_priorities.update_one({"id": cat_id}, {"$set": update})
+    if res.matched_count == 0:
+        raise HTTPException(404, "Kategori bulunamadı")
+    c = await db.category_priorities.find_one({"id": cat_id}, {"_id": 0})
+    return c
+
+
+@api.delete("/admin/category-priorities/{cat_id}")
+async def admin_delete_category(cat_id: str, _=Depends(verify_admin)):
+    res = await db.category_priorities.delete_one({"id": cat_id})
+    if res.deleted_count == 0:
+        raise HTTPException(404, "Kategori bulunamadı")
+    return {"ok": True}
+
+
+# ---------- Manual match support ----------
+@api.get("/products/search")
+async def product_search(q: str = "", brand_id: Optional[str] = None, limit: int = 20):
+    """Public product search used by the customer's 'manuel eşleştir' dialog."""
+    q = (q or "").strip()
+    filt: Dict[str, Any] = {}
+    if brand_id:
+        filt["brand_id"] = brand_id
+    products = await db.products.find(filt, {"_id": 0}).to_list(5000)
+    brands = await db.brands.find({}, {"_id": 0}).to_list(1000)
+    brand_map = {b["id"]: b for b in brands}
+    enriched = []
+    for p in products:
+        b = brand_map.get(p["brand_id"])
+        if not b:
+            continue
+        enriched.append({
+            "id": p["id"],
+            "brand_id": b["id"],
+            "brand_name": b["name"],
+            "code": p.get("code", ""),
+            "name": p["name"],
+            "list_price": p["list_price"],
+            "_text": f"{b['name']} {p.get('code','')} {p['name']}",
+        })
+    if not q:
+        return enriched[:limit]
+    # Fuzzy rank
+    choices = [e["_text"] for e in enriched]
+    results = process.extract(q, choices, scorer=fuzz.token_set_ratio, limit=limit)
+    out = []
+    for _, _, idx in results:
+        e = enriched[idx]
+        e.pop("_text", None)
+        out.append(e)
+    return out
+
+
+@api.post("/quotes/{quote_id}/items/{item_idx}/match")
+async def manual_match(quote_id: str, item_idx: int, payload: ManualMatchRequest):
+    """Replace a quote item with a manually-chosen product and recalculate totals."""
+    q = await db.quotes.find_one({"id": quote_id}, {"_id": 0})
+    if not q:
+        raise HTTPException(404, "Teklif bulunamadı")
+    items = q.get("items", [])
+    if item_idx < 0 or item_idx >= len(items):
+        raise HTTPException(400, "Geçersiz satır")
+    product = await db.products.find_one({"id": payload.product_id}, {"_id": 0})
+    if not product:
+        raise HTTPException(404, "Ürün bulunamadı")
+    brand = await db.brands.find_one({"id": product["brand_id"]}, {"_id": 0})
+    if not brand:
+        raise HTTPException(404, "Marka bulunamadı")
+    current = items[item_idx]
+    qty = float(current.get("qty") or 1)
+    calc = calc_item(product, brand, qty, float(product["list_price"]))
+    items[item_idx] = {
+        "searched": current.get("searched", ""),
+        "qty": qty,
+        "matched": True,
+        "brand_name": brand["name"],
+        "product_code": product.get("code", ""),
+        "product_name": product["name"],
+        **calc,
+        "match_score": 100,
+        "match_via": "manual",
+    }
+    totals = {
+        "list": sum(i["line_list"] for i in items),
+        "cash": sum(i["line_cash"] for i in items),
+        "card": sum(i["line_card"] for i in items),
+    }
+    summary = {
+        "total_items": len(items),
+        "matched_items": sum(1 for i in items if i.get("matched")),
+        "unmatched_items": sum(1 for i in items if not i.get("matched")),
+    }
+    await db.quotes.update_one(
+        {"id": quote_id},
+        {"$set": {"items": items, "totals": totals, "summary": summary}},
+    )
+    q["items"] = items
+    q["totals"] = totals
+    q["summary"] = summary
+    return q
+
+
 # ---------- Seed default brands ----------
 @app.on_event("startup")
 async def seed_defaults():
@@ -1056,6 +1226,14 @@ async def seed_defaults():
         } for bn, pn, pp in sample]
         await db.products.insert_many(prods)
         logger.info("Seeded default brands and sample products")
+
+    # Seed category priorities if empty
+    cat_count = await db.category_priorities.count_documents({})
+    if cat_count == 0:
+        for c in DEFAULT_CATEGORIES:
+            doc = CategoryPriority(**c).model_dump()
+            await db.category_priorities.insert_one(doc)
+        logger.info("Seeded default category priorities")
 
 
 app.include_router(api)

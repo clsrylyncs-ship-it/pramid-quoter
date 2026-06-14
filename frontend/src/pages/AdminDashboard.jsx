@@ -16,8 +16,9 @@ import { adminApi, clearAdminToken, fmtTRY, fmtDate } from "@/lib/api";
 import { ADMIN } from "@/constants/testIds";
 import {
   Boxes, FileText, LogOut, Plus, Pencil, Trash2, Upload,
-  Package, ShieldCheck, Users, BarChart3, FileSpreadsheet, Eye,
+  Package, ShieldCheck, Users, BarChart3, FileSpreadsheet, Eye, Tag,
 } from "lucide-react";
+import CategoriesView from "@/pages/admin/CategoriesView";
 
 export default function AdminDashboard() {
   const nav = useNavigate();
@@ -51,6 +52,9 @@ export default function AdminDashboard() {
           <SideLink to="/admin/products" testId={ADMIN.navProducts} icon={<Package className="w-4 h-4" />}>
             Ürünler
           </SideLink>
+          <SideLink to="/admin/categories" testId={ADMIN.navCategories} icon={<Tag className="w-4 h-4" />}>
+            Kategori Öncelikleri
+          </SideLink>
           <SideLink to="/admin/quotes" testId={ADMIN.navQuotes} icon={<FileText className="w-4 h-4" />}>
             Teklif Talepleri
           </SideLink>
@@ -72,6 +76,7 @@ export default function AdminDashboard() {
         <Routes>
           <Route index element={<BrandsView />} />
           <Route path="products" element={<ProductsView />} />
+          <Route path="categories" element={<CategoriesView PageHeader={PageHeader} />} />
           <Route path="quotes" element={<QuotesView />} />
           <Route path="*" element={<Navigate to="/admin" replace />} />
         </Routes>

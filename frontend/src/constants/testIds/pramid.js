@@ -32,6 +32,7 @@ export const ADMIN = {
   navBrands: "admin-nav-brands",
   navQuotes: "admin-nav-quotes",
   navProducts: "admin-nav-products",
+  navCategories: "admin-nav-categories",
   logoutBtn: "admin-logout-btn",
   // Brands
   addBrandBtn: "admin-add-brand-btn",
@@ -46,4 +47,17 @@ export const ADMIN = {
   mapNameSelect: "admin-map-name-select",
   mapPriceSelect: "admin-map-price-select",
   mapImportBtn: "admin-map-import-btn",
+  // Categories
+  addCategoryBtn: "admin-add-category-btn",
+  categoryKeyInput: "admin-category-key-input",
+  categoryLabelInput: "admin-category-label-input",
+  categoryKeywordsInput: "admin-category-keywords-input",
+  categorySaveBtn: "admin-category-save-btn",
+};
+
+export const MANUAL_MATCH = {
+  openBtn: "manual-match-open-btn",
+  searchInput: "manual-match-search-input",
+  resultsList: "manual-match-results-list",
+  confirmBtn: "manual-match-confirm-btn",
 };

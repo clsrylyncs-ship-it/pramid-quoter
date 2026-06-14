@@ -9,12 +9,15 @@ import { Card } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import { toast } from "sonner";
 import {
+  Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription,
+} from "@/components/ui/dialog";
+import {
   api, API, getCustomer, clearCustomer, fmtTRY,
 } from "@/lib/api";
-import { WORKSPACE } from "@/constants/testIds";
+import { WORKSPACE, MANUAL_MATCH } from "@/constants/testIds";
 import {
   Calculator, FileSpreadsheet, FileText, Download, RotateCcw, LogOut,
-  PackageSearch, CircleCheck, CircleAlert, Sparkles, Upload,
+  PackageSearch, CircleCheck, CircleAlert, Sparkles, Upload, Search, Wand2,
 } from "lucide-react";
 
 const SAMPLE = `50 metre pprc boru 25
@@ -32,6 +35,7 @@ export default function Workspace() {
   const [loading, setLoading] = useState(false);
   const [quote, setQuote] = useState(null);
   const [brands, setBrands] = useState([]);
+  const [matchIdx, setMatchIdx] = useState(null); // index of unmatched row to fix
 
   useEffect(() => {
     if (!customer) return;
@@ -420,9 +424,18 @@ export default function Workspace() {
                                 )}
                               </div>
                             ) : (
-                              <div className="flex items-center gap-1.5 text-[#DC2626]">
-                                <CircleAlert className="w-3.5 h-3.5 shrink-0" />
-                                <span className="text-sm font-medium">Eşleşme bulunamadı</span>
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex items-center gap-1.5 text-[#DC2626]">
+                                  <CircleAlert className="w-3.5 h-3.5 shrink-0" />
+                                  <span className="text-sm font-medium">Eşleşme bulunamadı</span>
+                                </div>
+                                <button
+                                  data-testid={`${MANUAL_MATCH.openBtn}-${i}`}
+                                  onClick={() => setMatchIdx(i)}
+                                  className="text-[10px] uppercase tracking-wide font-semibold text-[#1E3A5F] hover:text-[#F97316] flex items-center gap-1 border border-[#E2E8F0] px-2 py-1 rounded hover:border-[#F97316] transition-colors shrink-0"
+                                >
+                                  <Wand2 className="w-3 h-3" /> Manuel
+                                </button>
                               </div>
                             )}
                           </td>
@@ -468,6 +481,15 @@ export default function Workspace() {
           </div>
         </div>
       </main>
+
+      <ManualMatchDialog
+        key={`mm-${quote?.id}-${matchIdx}`}
+        open={matchIdx !== null && !!quote}
+        quote={quote}
+        itemIdx={matchIdx}
+        onClose={() => setMatchIdx(null)}
+        onMatched={(updated) => { setQuote(updated); setMatchIdx(null); }}
+      />
     </div>
   );
 }
@@ -512,3 +534,147 @@ function TotalRow({ label, value, accent = false, testId }) {
     </div>
   );
 }
+
+function ManualMatchDialog({ open, quote, itemIdx, onClose, onMatched }) {
+  const [q, setQ] = useState("");
+  const [results, setResults] = useState([]);
+  const [selectedId, setSelectedId] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  const item = quote && typeof itemIdx === "number" ? quote.items[itemIdx] : null;
+
+  useEffect(() => {
+    if (!open || !item) return;
+    const initial = (item.searched || "").replace(/^\d+(?:[.,]\d+)?\s*(adet|metre|m|kg|takım|takim|paket|kutu)?\s*/i, "").trim();
+    setQ(initial);
+    setSelectedId(null);
+    runSearch(initial);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  const runSearch = async (query) => {
+    setLoading(true);
+    try {
+      const res = await api.get("/products/search", { params: { q: query, limit: 25 } });
+      setResults(res.data);
+    } catch {
+      setResults([]);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    const t = setTimeout(() => runSearch(q), 250);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [q, open]);
+
+  const confirm = async () => {
+    if (!selectedId) return toast.error("Bir ürün seçin.");
+    setSaving(true);
+    try {
+      const res = await api.post(`/quotes/${quote.id}/items/${itemIdx}/match`, {
+        product_id: selectedId,
+      });
+      toast.success("Satır manuel olarak eşleştirildi.");
+      onMatched(res.data);
+    } catch (e) {
+      toast.error(e?.response?.data?.detail || "Eşleştirme başarısız.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (!open || !item) return null;
+
+  return (
+    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="bg-white max-w-2xl">
+        <DialogHeader>
+          <DialogTitle className="text-[#1E3A5F] flex items-center gap-2">
+            <Wand2 className="w-4 h-4 text-[#F97316]" />
+            Manuel Ürün Eşleştirme
+          </DialogTitle>
+          <DialogDescription className="text-[#4B5563] text-xs">
+            <span className="text-[#1F2937] font-medium">Aranan:</span> {item.searched}
+          </DialogDescription>
+        </DialogHeader>
+        <div className="space-y-3">
+          <div className="relative">
+            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-[#9CA3AF]" />
+            <Input
+              data-testid={MANUAL_MATCH.searchInput}
+              autoFocus
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              placeholder="Ürün adı veya kod ile arayın…"
+              className="pl-9 border-[#E2E8F0]"
+            />
+          </div>
+          <div
+            data-testid={MANUAL_MATCH.resultsList}
+            className="border border-[#E2E8F0] rounded-md max-h-80 overflow-y-auto scroll-soft divide-y divide-[#F1F5F9]"
+          >
+            {loading ? (
+              <div className="p-6 text-center text-sm text-[#4B5563]">Aranıyor…</div>
+            ) : results.length === 0 ? (
+              <div className="p-6 text-center text-sm text-[#9CA3AF]">Sonuç yok.</div>
+            ) : (
+              results.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  data-testid={`manual-match-result-${p.id}`}
+                  onClick={() => setSelectedId(p.id)}
+                  className={`w-full text-left px-3 py-2.5 flex items-center gap-3 transition-colors ${
+                    selectedId === p.id
+                      ? "bg-[#FFF7ED] border-l-4 border-l-[#F97316]"
+                      : "hover:bg-[#F8FAFC] border-l-4 border-l-transparent"
+                  }`}
+                >
+                  <div className="flex-1 min-w-0">
+                    <div className="text-sm font-medium text-[#1F2937] truncate">
+                      {p.name}
+                    </div>
+                    <div className="text-[11px] text-[#4B5563] flex items-center gap-2 mt-0.5">
+                      <span className="inline-flex items-center gap-1">
+                        <span className="w-1.5 h-1.5 bg-[#F97316] rounded-full" />
+                        {p.brand_name}
+                      </span>
+                      {p.code && (
+                        <span className="font-mono text-[10px]">· {p.code}</span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="text-sm tabular-nums text-[#1F2937] font-medium whitespace-nowrap">
+                    {fmtTRY(p.list_price)}
+                  </div>
+                </button>
+              ))
+            )}
+          </div>
+          <div className="flex items-center justify-between gap-3 pt-1">
+            <p className="text-[11px] text-[#9CA3AF]">
+              Mevcut miktar ({item.qty}) korunur ve seçtiğiniz ürünle yeniden hesaplanır.
+            </p>
+            <div className="flex gap-2">
+              <Button variant="outline" onClick={onClose}>İptal</Button>
+              <Button
+                data-testid={MANUAL_MATCH.confirmBtn}
+                onClick={confirm}
+                disabled={!selectedId || saving}
+                className="bg-[#F97316] hover:bg-[#EA580C] text-white"
+              >
+                {saving ? "Kaydediliyor…" : "Eşleştir"}
+              </Button>
+            </div>
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
