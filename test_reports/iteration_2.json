@@ -1,0 +1,38 @@
+{
+  "summary": "Iteration 2: full backend + frontend regression of PRAMID customer-side improvements (brand-priority matching, summary cards, table readability, PDF/Excel format). 25/25 backend pytest cases pass (14 from iteration 1 + 11 new). All frontend assertions pass: top strip shows brand names only, 6 summary cards with correct counts, Kod column visible, unmatched row in red with 'Eşleşme bulunamadı', no truncation, horizontal scroll on narrow viewport, PDF/Excel endpoints return 200 with proper magic bytes.",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_pramid_api.py",
+    "/app/backend/tests/test_pramid_iter2.py",
+    "/app/test_reports/pytest/pytest_iter2.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "Backend match_single(): when an explicit brand is named but the in-brand fuzzy/LLM finds nothing, code falls through to global fallback then LLM with candidates from ALL brands. The user wanted 'search ONLY that brand first' — current behavior may leak to other brands for ambiguous explicit-brand queries. Consider returning None earlier if explicit_brand is set and no match within that brand is found. (Verified explicit-brand happy path works; edge case not regression-tested.)",
+    "Workspace.jsx PDF/Excel download uses window.open(url, '_blank') — opens a tab that immediately downloads. UX-wise switching to fetch + blob download with explicit filename is cleaner (also makes Playwright/automated testing easier).",
+    "SAMPLE textarea placeholder still hard-codes 5 lines including '100 metre boru 32' which does not appear in the user-prompt sample list but DOES exist in seed (Kalde PPRC Boru 32mm). Output is consistent and useful — no action needed.",
+    "server.py size has grown to ~1058 lines — past comfort threshold. Recommend splitting matching into /app/backend/matching.py and PDF/Excel rendering into /app/backend/exports.py.",
+    "PDF/Excel endpoints still public (no auth) as noted in iteration 1; acceptable but worth a follow-up TODO."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_pramid_iter2.py (new — 11 tests)"
+  ],
+  "success_rate": {
+    "backend": "100% (25/25 — 14 iter1 + 11 iter2)",
+    "frontend": "100% on all asserted flows (brand strip, summary cards, Kod column, unmatched row, no truncation, horizontal scroll, narrow-viewport, PDF/Excel buttons enabled and endpoints return 200)"
+  },
+  "test_credentials": "admin@pramid.com / Pramid2026! (verified). Customer: no auth.",
+  "seed_data_creation": "Tests create TEST_-prefixed customers and one quote per run; intentionally left in DB for admin visibility verification. No brand pollution (TEST_ brands cleaned up in iter1 suite).",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Backend regression now lives in two pytest files: /app/backend/tests/test_pramid_api.py (general CRUD + auth + import + exports) and /app/backend/tests/test_pramid_iter2.py (brand-priority matching, summary, PDF Turkish characters, Excel ₺ format). Both reuse a session-scoped requests session. New behaviors verified: (a) DEFAULT_BRAND_PRIORITY routes kombi→ECA, vana→Kalde, radyatör→Beyco, boru→Kalde; (b) explicit brand override works for 'Pipelife PVC Atık Boru 100mm'; (c) unmatched lines have line_*=0 and are excluded from totals; (d) quote response includes summary={total_items, matched_items, unmatched_items}; (e) PDF embeds DejaVu Sans correctly (Turkish chars 'Küresel', 'Yoğuşmalı', 'Radyatör', 'Atık' extract cleanly via pdfplumber) and has 'Kod' column; (f) Excel sheet name='Teklif', merged A1 title, header row at row 5 contains 'Ürün Kodu', currency cells have ₺ in number_format, totals row present. Customer-side workspace UI confirmed working — see /app/.screenshots/workspace_results_full.jpg for visual proof. Playwright cannot reliably capture window.open download popups in this env, so frontend PDF/Excel buttons are verified via backend HTTP 200 assertion instead.",
+  "rca of the issue": "N/A — no bugs found in iteration 2 scope."
+}

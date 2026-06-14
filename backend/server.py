@@ -28,6 +28,20 @@ from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.units import mm
 from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
 from reportlab.lib.enums import TA_LEFT, TA_RIGHT, TA_CENTER
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
+
+# Register Unicode-capable fonts so Turkish characters (ç,ğ,ı,İ,ö,ş,ü) render correctly.
+_FONT_DIR = "/usr/share/fonts/truetype/dejavu"
+try:
+    pdfmetrics.registerFont(TTFont("PramidSans", f"{_FONT_DIR}/DejaVuSans.ttf"))
+    pdfmetrics.registerFont(TTFont("PramidSans-Bold", f"{_FONT_DIR}/DejaVuSans-Bold.ttf"))
+    PDF_FONT = "PramidSans"
+    PDF_FONT_BOLD = "PramidSans-Bold"
+except Exception:
+    # Fallback to default (won't render Turkish properly but won't crash)
+    PDF_FONT = "Helvetica"
+    PDF_FONT_BOLD = "Helvetica-Bold"
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
@@ -164,6 +178,45 @@ def parse_line(raw: str) -> Dict[str, Any]:
 
 
 # ---------- Matching ----------
+# Category detection — keyword patterns mapped to a category key
+CATEGORY_KEYWORDS: List[tuple] = [
+    ("kombi", ["kombi", "premix", "konvansiyonel"]),
+    ("vana", ["vana", "valve"]),
+    ("radyator", ["radyatör", "radyator", "havlupan", "panel rad"]),
+    ("boru", ["pprc", "boru", "dirsek", "pp-r", "ppr"]),
+]
+
+# Default brand priority by category (used only if user did not name a brand)
+DEFAULT_BRAND_PRIORITY: Dict[str, List[str]] = {
+    "kombi": ["ECA"],
+    "vana": ["Kalde", "Beyco"],
+    "radyator": ["Beyco"],
+    "boru": ["Kalde", "Pipelife"],
+}
+
+
+def detect_category(query: str) -> Optional[str]:
+    q = query.lower()
+    for cat, kws in CATEGORY_KEYWORDS:
+        for kw in kws:
+            if kw in q:
+                return cat
+    return None
+
+
+def detect_brand_in_query(query: str, brand_names: List[str]) -> Optional[str]:
+    q = query.lower()
+    for bn in brand_names:
+        # word-boundary aware check
+        if re.search(rf"\b{re.escape(bn.lower())}\b", q):
+            return bn
+    return None
+
+
+def strip_brand_from_query(query: str, brand: str) -> str:
+    return re.sub(rf"\b{re.escape(brand)}\b", "", query, flags=re.IGNORECASE).strip()
+
+
 async def load_product_index() -> List[Dict[str, Any]]:
     products = await db.products.find({}, {"_id": 0}).to_list(100000)
     brands = await db.brands.find({}, {"_id": 0}).to_list(1000)
@@ -173,7 +226,9 @@ async def load_product_index() -> List[Dict[str, Any]]:
         b = brand_map.get(p["brand_id"])
         if not b:
             continue
-        search_text = f"{b['name']} {p.get('code','')} {p['name']}".strip()
+        # Brand name purposely NOT included in search text — we want product-text matching
+        # because brand is handled by priority filtering.
+        search_text = f"{p.get('code','')} {p['name']}".strip()
         out.append({
             "product": p,
             "brand": b,
@@ -213,7 +268,6 @@ async def llm_disambiguate(query: str, candidates: List[Dict]) -> Optional[int]:
                 result_text += ev.content
             elif isinstance(ev, StreamDone):
                 break
-        # Extract JSON
         m = re.search(r'\{.*\}', result_text, re.DOTALL)
         if not m:
             return None
@@ -227,26 +281,102 @@ async def llm_disambiguate(query: str, candidates: List[Dict]) -> Optional[int]:
         return None
 
 
-async def match_single(query: str, index: List[Dict]) -> Optional[Dict]:
-    """Return matched dict {product, brand, score} or None."""
-    if not index or not query.strip():
+def _match_in_subset(query: str, subset: List[Dict]) -> Optional[tuple]:
+    """Fuzzy-match within a subset. Returns (best_idx_in_subset, score) or None."""
+    if not subset:
         return None
-    choices = [it["search_text"] for it in index]
-    # Top 10 by fuzzy
-    results = process.extract(query, choices, scorer=fuzz.token_set_ratio, limit=10)
+    choices = [it["search_text"] for it in subset]
+    results = process.extract(query, choices, scorer=fuzz.token_set_ratio, limit=5)
     if not results:
         return None
-    best_text, best_score, best_idx = results[0]
-    if best_score >= 78:
-        return {**index[best_idx], "score": best_score, "via": "fuzzy"}
-    # LLM fallback with top candidates
-    candidates = [index[r[2]] for r in results]
-    llm_idx = await llm_disambiguate(query, candidates)
+    _, score, idx = results[0]
+    return idx, score
+
+
+async def match_single(query: str, index: List[Dict]) -> Optional[Dict]:
+    """
+    Brand-priority-aware matching.
+    1. If the customer typed a brand name → search ONLY within that brand.
+    2. Otherwise detect category and walk DEFAULT_BRAND_PRIORITY in order.
+    3. As a fallback, match against the full index.
+    A match is accepted only if fuzzy score >= 78. Below that we ask the LLM
+    on a focused candidate list. If LLM also can't decide, returns None
+    (so the UI shows "Eşleşme bulunamadı").
+    """
+    if not index or not query.strip():
+        return None
+
+    all_brands = sorted({it["brand"]["name"] for it in index})
+    by_brand: Dict[str, List[Dict]] = {}
+    for it in index:
+        by_brand.setdefault(it["brand"]["name"], []).append(it)
+
+    THRESH = 78
+
+    explicit_brand = detect_brand_in_query(query, all_brands)
+    effective_query = strip_brand_from_query(query, explicit_brand) if explicit_brand else query
+
+    # Build ordered list of brand buckets to try
+    ordered_brands: List[str] = []
+    if explicit_brand:
+        ordered_brands = [explicit_brand]
+    else:
+        cat = detect_category(effective_query)
+        if cat:
+            ordered_brands = [b for b in DEFAULT_BRAND_PRIORITY.get(cat, []) if b in by_brand]
+
+    # Try each preferred brand in order — accept first one above threshold
+    best_below: Optional[Dict] = None  # remember the highest-scoring sub-threshold match
+    for bn in ordered_brands:
+        subset = by_brand.get(bn, [])
+        r = _match_in_subset(effective_query, subset)
+        if not r:
+            continue
+        idx, score = r
+        if score >= THRESH:
+            return {**subset[idx], "score": score, "via": "fuzzy"}
+        if not best_below or score > best_below["score"]:
+            best_below = {**subset[idx], "score": score, "via": "fuzzy-low"}
+
+    # Global fallback — search across all products
+    full_r = _match_in_subset(effective_query, index)
+    if full_r:
+        idx, score = full_r
+        if score >= THRESH:
+            return {**index[idx], "score": score, "via": "fuzzy"}
+        if not best_below or score > best_below["score"]:
+            best_below = {**index[idx], "score": score, "via": "fuzzy-low"}
+
+    # LLM fallback — focused candidates: top 3 from each preferred brand + top 5 global
+    candidates: List[Dict] = []
+    seen_ids = set()
+
+    def _add(c: Dict):
+        pid = c["product"]["id"]
+        if pid not in seen_ids:
+            seen_ids.add(pid)
+            candidates.append(c)
+
+    for bn in ordered_brands:
+        subset = by_brand.get(bn, [])
+        choices = [it["search_text"] for it in subset]
+        if not choices:
+            continue
+        top = process.extract(effective_query, choices, scorer=fuzz.token_set_ratio, limit=3)
+        for _, _, i in top:
+            _add(subset[i])
+    choices = [it["search_text"] for it in index]
+    if choices:
+        top = process.extract(effective_query, choices, scorer=fuzz.token_set_ratio, limit=5)
+        for _, _, i in top:
+            _add(index[i])
+
+    llm_idx = await llm_disambiguate(query, candidates[:10])
     if llm_idx is not None:
-        return {**candidates[llm_idx], "score": best_score, "via": "llm"}
-    # Low confidence — still return best if >= 55
-    if best_score >= 55:
-        return {**index[best_idx], "score": best_score, "via": "fuzzy-low"}
+        chosen = candidates[llm_idx]
+        return {**chosen, "score": best_below["score"] if best_below else 0, "via": "llm"}
+
+    # No confident match
     return None
 
 
@@ -310,7 +440,12 @@ async def build_quote_items(lines: List[str]) -> Dict:
         "cash": sum(i["line_cash"] for i in items),
         "card": sum(i["line_card"] for i in items),
     }
-    return {"items": items, "totals": totals}
+    summary = {
+        "total_items": len(items),
+        "matched_items": sum(1 for i in items if i.get("matched")),
+        "unmatched_items": sum(1 for i in items if not i.get("matched")),
+    }
+    return {"items": items, "totals": totals, "summary": summary}
 
 
 # ---------- Routes: Public ----------
@@ -352,6 +487,7 @@ async def create_quote(req: QuoteRequest):
         "lines": req.lines,
         "items": result["items"],
         "totals": result["totals"],
+        "summary": result["summary"],
         "created_at": _now(),
     }
     await db.quotes.insert_one(quote)
@@ -389,6 +525,7 @@ async def quote_from_excel(customer_id: str = Form(...), file: UploadFile = File
         "lines": lines,
         "items": result["items"],
         "totals": result["totals"],
+        "summary": result["summary"],
         "created_at": _now(),
     }
     await db.quotes.insert_one(quote)
@@ -417,7 +554,6 @@ async def export_pdf(quote_id: str):
     buf = io.BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=15*mm, rightMargin=15*mm,
                             topMargin=15*mm, bottomMargin=15*mm)
-    styles = getSampleStyleSheet()
     navy = colors.HexColor("#1E3A5F")
     orange = colors.HexColor("#F97316")
     light = colors.HexColor("#F8FAFC")
@@ -425,23 +561,32 @@ async def export_pdf(quote_id: str):
     text_dark = colors.HexColor("#1F2937")
     text_muted = colors.HexColor("#4B5563")
 
-    h_style = ParagraphStyle('h', parent=styles['Heading1'], textColor=navy, fontSize=22,
-                             spaceAfter=2, leading=26)
-    sub = ParagraphStyle('s', parent=styles['Normal'], textColor=text_muted, fontSize=9)
-    label = ParagraphStyle('l', parent=styles['Normal'], textColor=text_muted, fontSize=8,
-                           textTransform='uppercase')
-    body = ParagraphStyle('b', parent=styles['Normal'], textColor=text_dark, fontSize=10)
+    h_style = ParagraphStyle('h', fontName=PDF_FONT_BOLD, textColor=navy, fontSize=20,
+                             spaceAfter=2, leading=24)
+    sub = ParagraphStyle('s', fontName=PDF_FONT, textColor=text_muted, fontSize=9, leading=12)
+    label = ParagraphStyle('l', fontName=PDF_FONT_BOLD, textColor=text_muted, fontSize=7,
+                           leading=10)
+    body = ParagraphStyle('b', fontName=PDF_FONT, textColor=text_dark, fontSize=9.5,
+                          leading=12)
+    cell = ParagraphStyle('cell', fontName=PDF_FONT, textColor=text_dark, fontSize=7.5,
+                          leading=10)
+    cell_right = ParagraphStyle('cell_r', fontName=PDF_FONT, textColor=text_dark,
+                                fontSize=7.5, leading=10, alignment=TA_RIGHT)
+    cell_head = ParagraphStyle('ch', fontName=PDF_FONT_BOLD, textColor=colors.white,
+                               fontSize=7.5, leading=10)
+    cell_head_right = ParagraphStyle('chr', fontName=PDF_FONT_BOLD, textColor=colors.white,
+                                     fontSize=7.5, leading=10, alignment=TA_RIGHT)
+    none_style = ParagraphStyle('none', fontName=PDF_FONT, textColor=colors.HexColor("#9CA3AF"),
+                                fontSize=7.5, leading=10)
 
     story = []
     story.append(Paragraph("PRAMID İNŞAAT", h_style))
     story.append(Paragraph("Toplu Fiyatlandırma Teklifi", sub))
     story.append(Spacer(1, 8))
-    # Divider
     story.append(Table([[""]], colWidths=[180*mm], rowHeights=[2],
                        style=TableStyle([("BACKGROUND", (0,0), (-1,-1), orange)])))
     story.append(Spacer(1, 10))
 
-    # Info table
     created = q["created_at"][:10]
     info = [
         [Paragraph("MÜŞTERİ", label), Paragraph(q["customer"]["name"], body),
@@ -454,8 +599,9 @@ async def export_pdf(quote_id: str):
     t = Table(info, colWidths=[22*mm, 65*mm, 22*mm, 71*mm])
     t.setStyle(TableStyle([
         ("VALIGN", (0,0), (-1,-1), "TOP"),
-        ("LEFTPADDING", (0,0), (-1,-1), 4),
-        ("RIGHTPADDING", (0,0), (-1,-1), 4),
+        ("LEFTPADDING", (0,0), (-1,-1), 5),
+        ("RIGHTPADDING", (0,0), (-1,-1), 5),
+        ("TOPPADDING", (0,0), (-1,-1), 6),
         ("BOTTOMPADDING", (0,0), (-1,-1), 6),
         ("BACKGROUND", (0,0), (-1,-1), light),
         ("BOX", (0,0), (-1,-1), 0.5, border),
@@ -463,67 +609,82 @@ async def export_pdf(quote_id: str):
     story.append(t)
     story.append(Spacer(1, 12))
 
-    # Items table
-    header_row = ["#", "Aranan", "Eşleşen Ürün", "Marka", "Mik.",
-                  "Liste", "İsk.%", "Nakit", "Kart"]
+    # Items table — uses Paragraph in cells so long names wrap properly
+    header_row = [
+        Paragraph("#", cell_head),
+        Paragraph("Aranan Ürün", cell_head),
+        Paragraph("Eşleşen Ürün", cell_head),
+        Paragraph("Marka", cell_head),
+        Paragraph("Kod", cell_head),
+        Paragraph("Mik.", cell_head_right),
+        Paragraph("Liste", cell_head_right),
+        Paragraph("İsk.%", cell_head_right),
+        Paragraph("Nakit", cell_head_right),
+        Paragraph("Kart", cell_head_right),
+    ]
     data = [header_row]
     for i, it in enumerate(q["items"], start=1):
+        if it.get("matched"):
+            matched_p = Paragraph(it["product_name"] or "—", cell)
+        else:
+            matched_p = Paragraph("Eşleşme bulunamadı", none_style)
         data.append([
-            str(i),
-            (it["searched"] or "")[:34],
-            (it["product_name"] or "")[:36],
-            it["brand_name"] or "-",
-            f"{it['qty']:g}",
-            _format_currency(it["list_unit"]),
-            f"{it['cash_discount']:.0f}",
-            _format_currency(it["line_cash"]),
-            _format_currency(it["line_card"]),
+            Paragraph(str(i), cell),
+            Paragraph(it["searched"] or "", cell),
+            matched_p,
+            Paragraph(it["brand_name"] or "—", cell),
+            Paragraph(it.get("product_code") or "—", cell),
+            Paragraph(f"{it['qty']:g}", cell_right),
+            Paragraph(_format_currency(it["list_unit"]) if it.get("matched") else "—", cell_right),
+            Paragraph(f"%{it['cash_discount']:.0f}" if it.get("matched") else "—", cell_right),
+            Paragraph(_format_currency(it["line_cash"]) if it.get("matched") else "—", cell_right),
+            Paragraph(_format_currency(it["line_card"]) if it.get("matched") else "—", cell_right),
         ])
-    tbl = Table(data, colWidths=[8*mm, 36*mm, 38*mm, 18*mm, 12*mm, 22*mm, 12*mm, 18*mm, 18*mm],
-                repeatRows=1)
+    tbl = Table(
+        data,
+        colWidths=[7*mm, 36*mm, 38*mm, 16*mm, 14*mm, 10*mm, 18*mm, 10*mm, 16*mm, 16*mm],
+        repeatRows=1,
+    )
     tbl.setStyle(TableStyle([
         ("BACKGROUND", (0,0), (-1,0), navy),
-        ("TEXTCOLOR", (0,0), (-1,0), colors.white),
-        ("FONTSIZE", (0,0), (-1,0), 8),
-        ("FONTSIZE", (0,1), (-1,-1), 8),
-        ("ALIGN", (5,1), (-1,-1), "RIGHT"),
-        ("ALIGN", (4,1), (4,-1), "RIGHT"),
-        ("ALIGN", (6,1), (6,-1), "RIGHT"),
-        ("VALIGN", (0,0), (-1,-1), "MIDDLE"),
+        ("VALIGN", (0,0), (-1,-1), "TOP"),
         ("ROWBACKGROUNDS", (0,1), (-1,-1), [colors.white, light]),
         ("BOX", (0,0), (-1,-1), 0.5, border),
         ("LINEBELOW", (0,0), (-1,0), 1, orange),
-        ("TEXTCOLOR", (0,1), (-1,-1), text_dark),
-        ("BOTTOMPADDING", (0,0), (-1,-1), 6),
-        ("TOPPADDING", (0,0), (-1,-1), 6),
+        ("LEFTPADDING", (0,0), (-1,-1), 4),
+        ("RIGHTPADDING", (0,0), (-1,-1), 4),
+        ("TOPPADDING", (0,0), (-1,-1), 5),
+        ("BOTTOMPADDING", (0,0), (-1,-1), 5),
     ]))
     story.append(tbl)
     story.append(Spacer(1, 14))
 
-    # Totals
     totals = q["totals"]
     tdata = [
-        ["GENEL LİSTE TOPLAMI", _format_currency(totals["list"])],
-        ["GENEL NAKİT TOPLAMI", _format_currency(totals["cash"])],
-        ["GENEL KART TOPLAMI", _format_currency(totals["card"])],
+        [Paragraph("GENEL LİSTE TOPLAMI", label),
+         Paragraph(_format_currency(totals["list"]), cell_right)],
+        [Paragraph("GENEL NAKİT TOPLAMI", label),
+         Paragraph(_format_currency(totals["cash"]),
+                   ParagraphStyle('tot', fontName=PDF_FONT_BOLD, textColor=colors.white,
+                                  fontSize=11, leading=14, alignment=TA_RIGHT))],
+        [Paragraph("GENEL KART TOPLAMI", label),
+         Paragraph(_format_currency(totals["card"]), cell_right)],
     ]
+    # Place navy bg on the cash total row only (middle)
     tt = Table(tdata, colWidths=[120*mm, 60*mm])
     tt.setStyle(TableStyle([
-        ("FONTSIZE", (0,0), (-1,-1), 10),
-        ("ALIGN", (1,0), (1,-1), "RIGHT"),
-        ("TEXTCOLOR", (0,0), (0,-1), text_muted),
-        ("TEXTCOLOR", (1,0), (1,-1), text_dark),
-        ("BOTTOMPADDING", (0,0), (-1,-1), 8),
+        ("VALIGN", (0,0), (-1,-1), "MIDDLE"),
+        ("LEFTPADDING", (0,0), (-1,-1), 8),
+        ("RIGHTPADDING", (0,0), (-1,-1), 8),
         ("TOPPADDING", (0,0), (-1,-1), 8),
-        ("LINEBELOW", (0,0), (-1,-2), 0.5, border),
-        ("BACKGROUND", (0,-1), (-1,-1), navy),
-        ("TEXTCOLOR", (0,-1), (-1,-1), colors.white),
-        ("FONTNAME", (0,-1), (-1,-1), "Helvetica-Bold"),
+        ("BOTTOMPADDING", (0,0), (-1,-1), 8),
+        ("LINEBELOW", (0,0), (-1,-1), 0.5, border),
+        ("BACKGROUND", (0,1), (-1,1), navy),
     ]))
     story.append(tt)
     story.append(Spacer(1, 18))
 
-    notes = ParagraphStyle('n', parent=styles['Normal'], textColor=text_muted, fontSize=8,
+    notes = ParagraphStyle('n', fontName=PDF_FONT, textColor=text_muted, fontSize=8,
                            leading=11)
     story.append(Paragraph(
         "• Fiyatlar bilgilendirme amaçlıdır, sipariş geçmez. "
@@ -543,32 +704,118 @@ async def export_excel(quote_id: str):
     q = await db.quotes.find_one({"id": quote_id}, {"_id": 0})
     if not q:
         raise HTTPException(404, "Teklif bulunamadı")
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+    from openpyxl.utils import get_column_letter
+
     buf = io.BytesIO()
-    rows = []
-    for it in q["items"]:
-        rows.append({
-            "Aranan": it["searched"],
-            "Eşleşen Ürün": it["product_name"],
-            "Marka": it["brand_name"],
-            "Ürün Kodu": it["product_code"],
-            "Miktar": it["qty"],
-            "Liste Birim": it["list_unit"],
-            "İskonto Nakit %": it["cash_discount"],
-            "İskonto Kart %": it["card_discount"],
-            "Nakit Birim": it["cash_unit"],
-            "Kart Birim": it["card_unit"],
-            "Toplam Liste": it["line_list"],
-            "Toplam Nakit": it["line_cash"],
-            "Toplam Kart": it["line_card"],
-        })
-    df = pd.DataFrame(rows)
-    totals_df = pd.DataFrame([
-        {"Aranan": "GENEL TOPLAM", "Toplam Liste": q["totals"]["list"],
-         "Toplam Nakit": q["totals"]["cash"], "Toplam Kart": q["totals"]["card"]}
-    ])
-    with pd.ExcelWriter(buf, engine="openpyxl") as w:
-        df.to_excel(w, sheet_name="Teklif", index=False)
-        totals_df.to_excel(w, sheet_name="Toplam", index=False)
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Teklif"
+
+    headers = [
+        "#", "Aranan Ürün", "Eşleşen Ürün", "Marka", "Ürün Kodu", "Miktar",
+        "Liste Birim", "İsk. Nakit %", "İsk. Kart %",
+        "Nakit Birim", "Kart Birim",
+        "Toplam Liste", "Toplam Nakit", "Toplam Kart",
+    ]
+    # Column widths (chars)
+    widths = [5, 32, 36, 14, 16, 9, 14, 12, 12, 14, 14, 16, 16, 16]
+    for i, w in enumerate(widths, start=1):
+        ws.column_dimensions[get_column_letter(i)].width = w
+
+    # Quote header band
+    ws["A1"] = "PRAMID İnşaat — Toplu Fiyatlandırma Teklifi"
+    ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=len(headers))
+    ws["A1"].font = Font(name="Calibri", size=14, bold=True, color="FFFFFF")
+    ws["A1"].fill = PatternFill("solid", fgColor="1E3A5F")
+    ws["A1"].alignment = Alignment(horizontal="left", vertical="center", indent=1)
+    ws.row_dimensions[1].height = 28
+
+    # Customer info
+    ws["A2"] = f"Müşteri: {q['customer']['name']}"
+    ws["E2"] = f"Firma: {q['customer']['company']}"
+    ws["I2"] = f"Telefon: {q['customer']['phone']}"
+    ws["A3"] = f"Teklif No: {q['id'][:8].upper()}"
+    ws["E3"] = f"Tarih: {q['created_at'][:10]}"
+    ws["I3"] = f"Kalem: {len(q['items'])}"
+    for r in (2, 3):
+        for c in (1, 5, 9):
+            cc = ws.cell(row=r, column=c)
+            cc.font = Font(name="Calibri", size=10, color="1F2937")
+            cc.alignment = Alignment(horizontal="left", vertical="center")
+
+    # Table headers (row 5)
+    header_row_idx = 5
+    for c, h in enumerate(headers, start=1):
+        cell = ws.cell(row=header_row_idx, column=c, value=h)
+        cell.font = Font(name="Calibri", size=10, bold=True, color="FFFFFF")
+        cell.fill = PatternFill("solid", fgColor="1E3A5F")
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    ws.row_dimensions[header_row_idx].height = 28
+
+    # Number formats — Turkish-locale currency / percent
+    TRY_FMT = '#,##0.00\\ "₺";-#,##0.00\\ "₺"'
+    PCT_FMT = '0"%"'
+
+    thin = Side(border_style="thin", color="E2E8F0")
+    bd = Border(left=thin, right=thin, top=thin, bottom=thin)
+
+    for i, it in enumerate(q["items"], start=1):
+        r = header_row_idx + i
+        matched = it.get("matched", False)
+        values = [
+            i,
+            it.get("searched", ""),
+            it.get("product_name", "") if matched else "Eşleşme bulunamadı",
+            it.get("brand_name", "") or ("" if matched else "—"),
+            it.get("product_code", ""),
+            it.get("qty", 0),
+            it.get("list_unit", 0) if matched else None,
+            it.get("cash_discount", 0) if matched else None,
+            it.get("card_discount", 0) if matched else None,
+            it.get("cash_unit", 0) if matched else None,
+            it.get("card_unit", 0) if matched else None,
+            it.get("line_list", 0) if matched else None,
+            it.get("line_cash", 0) if matched else None,
+            it.get("line_card", 0) if matched else None,
+        ]
+        for c, v in enumerate(values, start=1):
+            cell = ws.cell(row=r, column=c, value=v)
+            cell.font = Font(name="Calibri", size=10,
+                             color=("9CA3AF" if not matched and c == 3 else "1F2937"),
+                             italic=(not matched and c == 3))
+            cell.border = bd
+            cell.alignment = Alignment(
+                horizontal=("right" if c in (6, 7, 8, 9, 10, 11, 12, 13, 14) else "left"),
+                vertical="top",
+                wrap_text=(c in (2, 3)),
+            )
+            if c in (7, 10, 11, 12, 13, 14):
+                cell.number_format = TRY_FMT
+            elif c in (8, 9):
+                cell.number_format = PCT_FMT
+            elif c == 6:
+                cell.number_format = '#,##0.##'
+
+    # Totals row (highlighted)
+    totals_row = header_row_idx + len(q["items"]) + 2
+    ws.cell(row=totals_row, column=11, value="GENEL TOPLAM").font = Font(
+        name="Calibri", size=11, bold=True, color="1E3A5F")
+    ws.cell(row=totals_row, column=11).alignment = Alignment(horizontal="right")
+    for c, val in zip((12, 13, 14), (q["totals"]["list"], q["totals"]["cash"], q["totals"]["card"])):
+        cell = ws.cell(row=totals_row, column=c, value=val)
+        cell.font = Font(name="Calibri", size=11, bold=True,
+                         color=("FFFFFF" if c == 13 else "1F2937"))
+        cell.fill = PatternFill("solid", fgColor="1E3A5F" if c == 13 else "F8FAFC")
+        cell.number_format = TRY_FMT
+        cell.alignment = Alignment(horizontal="right")
+        cell.border = bd
+
+    ws.freeze_panes = ws.cell(row=header_row_idx + 1, column=1)
+    ws.sheet_view.showGridLines = False
+
+    wb.save(buf)
     buf.seek(0)
     return StreamingResponse(buf,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

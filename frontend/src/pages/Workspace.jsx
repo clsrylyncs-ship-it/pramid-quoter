@@ -17,10 +17,11 @@ import {
   PackageSearch, CircleCheck, CircleAlert, Sparkles, Upload,
 } from "lucide-react";
 
-const SAMPLE = `10 Adet ECA Proteus Premix 24
-50 Metre Kalde PPRC Boru 25 mm
-20 Adet Küresel Vana 3/4
-15 Adet Panel Radyatör 60x100`;
+const SAMPLE = `50 metre pprc boru 25
+100 metre boru 32
+20 adet küresel vana 3/4
+15 adet panel radyatör 60x100
+10 adet premix kombi 24 kw`;
 
 export default function Workspace() {
   const nav = useNavigate();
@@ -138,21 +139,18 @@ export default function Workspace() {
       </header>
 
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        {/* Brand strip */}
-        <div className="mb-8 flex flex-wrap items-center gap-2">
-          <span className="text-[11px] uppercase tracking-[0.15em] text-[#4B5563] mr-3">
-            Aktif Markalar:
+        {/* Supported brands strip — no discount info */}
+        <div className="mb-6 flex flex-wrap items-center gap-2">
+          <span className="text-[11px] uppercase tracking-[0.15em] text-[#4B5563] mr-2">
+            Desteklenen Markalar:
           </span>
           {brands.map((b) => (
             <Badge
               key={b.id}
               variant="outline"
-              className="bg-white border-[#E2E8F0] text-[#1F2937] font-normal py-1 px-3 rounded-md"
+              className="bg-white border-[#E2E8F0] text-[#1F2937] font-medium py-1 px-3 rounded-md"
             >
               {b.name}
-              <span className="ml-2 text-[#4B5563] text-[10px]">
-                Nakit %{b.cash_discount} · Kart %{b.card_discount}
-              </span>
             </Badge>
           ))}
         </div>
@@ -260,18 +258,22 @@ export default function Workspace() {
 
             {quote && (
               <Card className="border-[#E2E8F0] shadow-sm rounded-lg p-5 sticky top-20">
-                <div className="text-[11px] uppercase tracking-[0.15em] text-[#4B5563] mb-4">
-                  Genel Toplam
+                <div className="text-[11px] uppercase tracking-[0.15em] text-[#4B5563] mb-3">
+                  Dışa Aktarma
                 </div>
-                <div className="space-y-3" data-testid={WORKSPACE.totalsList}>
-                  <TotalRow label="Liste Fiyatı" value={quote.totals.list} />
-                  <TotalRow
-                    label="Nakit Toplam"
-                    value={quote.totals.cash}
-                    accent
-                    testId={WORKSPACE.totalsCash}
-                  />
-                  <TotalRow label="Kart Toplam" value={quote.totals.card} testId={WORKSPACE.totalsCard} />
+                <div data-testid={WORKSPACE.totalsList} className="mb-4 space-y-2">
+                  <div className="flex items-baseline justify-between" data-testid={WORKSPACE.totalsCash}>
+                    <span className="text-xs uppercase tracking-wide text-[#4B5563]">Nakit Toplam</span>
+                    <span className="text-2xl font-bold text-[#F97316] tabular-nums">
+                      {fmtTRY(quote.totals.cash)}
+                    </span>
+                  </div>
+                  <div className="flex items-baseline justify-between" data-testid={WORKSPACE.totalsCard}>
+                    <span className="text-xs uppercase tracking-wide text-[#4B5563]">Kart Toplam</span>
+                    <span className="text-sm font-semibold text-[#1F2937] tabular-nums">
+                      {fmtTRY(quote.totals.card)}
+                    </span>
+                  </div>
                 </div>
                 <Separator className="my-4 bg-[#E2E8F0]" />
                 <div className="grid grid-cols-2 gap-2">
@@ -304,7 +306,46 @@ export default function Workspace() {
           </div>
 
           {/* Results */}
-          <div className="lg:col-span-3">
+          <div className="lg:col-span-3 space-y-4">
+            {/* Summary cards */}
+            {quote && (
+              <div
+                data-testid="workspace-summary-cards"
+                className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3"
+              >
+                <SummaryCard
+                  label="Toplam Kalem"
+                  value={quote.summary?.total_items ?? quote.items.length}
+                />
+                <SummaryCard
+                  label="Eşleşen"
+                  value={quote.summary?.matched_items ?? quote.items.filter(i => i.matched).length}
+                  accent="green"
+                />
+                <SummaryCard
+                  label="Eşleşmeyen"
+                  value={quote.summary?.unmatched_items ?? quote.items.filter(i => !i.matched).length}
+                  accent={(quote.summary?.unmatched_items ?? 0) > 0 ? "red" : "muted"}
+                />
+                <SummaryCard
+                  label="Liste Toplamı"
+                  value={fmtTRY(quote.totals.list)}
+                  small
+                />
+                <SummaryCard
+                  label="Nakit Toplamı"
+                  value={fmtTRY(quote.totals.cash)}
+                  accent="orange"
+                  small
+                />
+                <SummaryCard
+                  label="Kart Toplamı"
+                  value={fmtTRY(quote.totals.card)}
+                  small
+                />
+              </div>
+            )}
+
             <Card className="border-[#E2E8F0] shadow-sm rounded-lg overflow-hidden">
               <div className="px-5 pt-5 pb-3 border-b border-[#F1F5F9] flex items-center justify-between">
                 <div>
@@ -316,7 +357,7 @@ export default function Workspace() {
                   </p>
                 </div>
                 {quote && (
-                  <Badge className="bg-[#1E3A5F] text-white hover:bg-[#1E3A5F] rounded-sm">
+                  <Badge className="bg-[#1E3A5F] text-white hover:bg-[#1E3A5F] rounded-sm font-mono">
                     {quote.id.slice(0, 8).toUpperCase()}
                   </Badge>
                 )}
@@ -341,71 +382,74 @@ export default function Workspace() {
                 <div className="overflow-x-auto scroll-soft">
                   <table
                     data-testid={WORKSPACE.resultsTable}
-                    className="w-full text-sm tabular-nums"
+                    className="min-w-[920px] w-full text-sm tabular-nums"
                   >
                     <thead>
                       <tr className="bg-[#F8FAFC] text-[#4B5563]">
                         <Th className="w-10">#</Th>
-                        <Th>Aranan</Th>
-                        <Th>Eşleşen / Marka</Th>
-                        <Th className="text-right">Mik.</Th>
-                        <Th className="text-right">Liste</Th>
-                        <Th className="text-right">İsk.</Th>
-                        <Th className="text-right">Nakit</Th>
-                        <Th className="text-right">Kart</Th>
+                        <Th className="w-[24%]">Aranan Ürün</Th>
+                        <Th className="w-[26%]">Eşleşen Ürün</Th>
+                        <Th className="w-[10%]">Marka</Th>
+                        <Th className="w-[8%]">Kod</Th>
+                        <Th className="text-right w-[6%]">Mik.</Th>
+                        <Th className="text-right w-[8%]">İsk.</Th>
+                        <Th className="text-right w-[9%]">Nakit</Th>
+                        <Th className="text-right w-[9%]">Kart</Th>
                       </tr>
                     </thead>
                     <tbody>
                       {quote.items.map((it, i) => (
                         <tr
                           key={i}
-                          className="border-b border-[#F1F5F9] hover:bg-[#F8FAFC] transition-colors"
+                          className={`border-b border-[#F1F5F9] hover:bg-[#F8FAFC] transition-colors align-top ${!it.matched ? "bg-red-50/30" : ""}`}
                         >
                           <td className="px-3 py-3 text-[#9CA3AF] text-xs font-mono">
                             {String(i + 1).padStart(2, "0")}
                           </td>
-                          <td className="px-3 py-3 text-[#1F2937] max-w-[180px]">
-                            <div className="truncate" title={it.searched}>
-                              {it.searched}
-                            </div>
+                          <td className="px-3 py-3 text-[#1F2937] break-words">
+                            {it.searched}
                           </td>
-                          <td className="px-3 py-3">
+                          <td className="px-3 py-3 break-words">
                             {it.matched ? (
-                              <div>
-                                <div className="font-medium text-[#1F2937] leading-tight">
-                                  {it.product_name}
-                                </div>
-                                <div className="text-[11px] text-[#4B5563] mt-0.5 flex items-center gap-1.5">
-                                  <span className="inline-block w-1.5 h-1.5 bg-[#F97316] rounded-full"></span>
-                                  {it.brand_name}
-                                  {it.match_via === "llm" && (
-                                    <span className="ml-1 text-[10px] uppercase tracking-wide text-[#1E3A5F] font-medium">
-                                      AI
-                                    </span>
-                                  )}
-                                </div>
+                              <div className="font-medium text-[#1F2937] leading-snug">
+                                {it.product_name}
+                                {it.match_via === "llm" && (
+                                  <span className="ml-1.5 inline-block text-[9px] uppercase tracking-wide text-[#1E3A5F] font-semibold bg-[#E0E7FF] px-1.5 py-0.5 rounded">
+                                    AI
+                                  </span>
+                                )}
                               </div>
                             ) : (
-                              <div className="flex items-center gap-1.5 text-[#EF4444]">
-                                <CircleAlert className="w-3.5 h-3.5" />
-                                <span className="text-sm">Eşleşme yok</span>
+                              <div className="flex items-center gap-1.5 text-[#DC2626]">
+                                <CircleAlert className="w-3.5 h-3.5 shrink-0" />
+                                <span className="text-sm font-medium">Eşleşme bulunamadı</span>
                               </div>
                             )}
+                          </td>
+                          <td className="px-3 py-3 text-[#4B5563]">
+                            {it.matched ? (
+                              <span className="inline-flex items-center gap-1.5">
+                                <span className="w-1.5 h-1.5 bg-[#F97316] rounded-full shrink-0"></span>
+                                {it.brand_name}
+                              </span>
+                            ) : (
+                              <span className="text-[#9CA3AF]">—</span>
+                            )}
+                          </td>
+                          <td className="px-3 py-3 text-[#4B5563] font-mono text-xs">
+                            {it.product_code || <span className="text-[#9CA3AF]">—</span>}
                           </td>
                           <td className="px-3 py-3 text-right text-[#1F2937]">
                             {it.qty}
                           </td>
-                          <td className="px-3 py-3 text-right text-[#4B5563]">
-                            {fmtTRY(it.line_list)}
-                          </td>
-                          <td className="px-3 py-3 text-right text-[#4B5563] text-xs">
+                          <td className="px-3 py-3 text-right text-[#4B5563] text-xs whitespace-nowrap">
                             {it.matched ? `%${it.cash_discount.toFixed(0)}/${it.card_discount.toFixed(0)}` : "—"}
                           </td>
-                          <td className="px-3 py-3 text-right font-medium text-[#F97316]">
-                            {fmtTRY(it.line_cash)}
+                          <td className="px-3 py-3 text-right font-medium text-[#F97316] whitespace-nowrap">
+                            {it.matched ? fmtTRY(it.line_cash) : <span className="text-[#9CA3AF]">—</span>}
                           </td>
-                          <td className="px-3 py-3 text-right text-[#1F2937]">
-                            {fmtTRY(it.line_card)}
+                          <td className="px-3 py-3 text-right text-[#1F2937] whitespace-nowrap">
+                            {it.matched ? fmtTRY(it.line_card) : <span className="text-[#9CA3AF]">—</span>}
                           </td>
                         </tr>
                       ))}
@@ -416,9 +460,9 @@ export default function Workspace() {
             </Card>
 
             {quote && (
-              <div className="mt-3 text-xs text-[#4B5563] flex items-center gap-2">
+              <div className="text-xs text-[#4B5563] flex items-center gap-2">
                 <CircleCheck className="w-3.5 h-3.5 text-[#10B981]" />
-                Fiyatlar KDV hariçtir. Stok durumuna göre değişiklik gösterebilir.
+                Fiyatlar KDV hariçtir. Eşleşmeyen satırlar toplamlara dahil edilmez.
               </div>
             )}
           </div>
@@ -433,6 +477,30 @@ const Th = ({ children, className = "" }) => (
     {children}
   </th>
 );
+
+function SummaryCard({ label, value, accent = "default", small = false }) {
+  const accentClasses = {
+    default: "text-[#1F2937]",
+    green: "text-[#059669]",
+    red: "text-[#DC2626]",
+    orange: "text-[#F97316]",
+    muted: "text-[#9CA3AF]",
+  };
+  return (
+    <div className="bg-white border border-[#E2E8F0] rounded-md px-3 py-2.5 shadow-sm">
+      <div className="text-[10px] uppercase tracking-[0.1em] text-[#4B5563] font-medium mb-1 leading-tight">
+        {label}
+      </div>
+      <div
+        className={`font-bold tabular-nums leading-tight ${accentClasses[accent]} ${
+          small ? "text-sm" : "text-2xl"
+        }`}
+      >
+        {value}
+      </div>
+    </div>
+  );
+}
 
 function TotalRow({ label, value, accent = false, testId }) {
   return (
