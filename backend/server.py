@@ -338,7 +338,24 @@ async def match_single(query: str, index: List[Dict]) -> Optional[Dict]:
         if not best_below or score > best_below["score"]:
             best_below = {**subset[idx], "score": score, "via": "fuzzy-low"}
 
-    # Global fallback — search across all products
+    # If user explicitly named a brand and we did not find a confident match
+    # IN THAT BRAND, do NOT leak to other brands — try LLM within that brand
+    # only and otherwise return None (per spec: search only in named brand).
+    if explicit_brand:
+        subset = by_brand.get(explicit_brand, [])
+        choices = [it["search_text"] for it in subset]
+        if choices:
+            top = process.extract(effective_query, choices,
+                                  scorer=fuzz.token_set_ratio, limit=5)
+            cand = [subset[i] for _, _, i in top]
+            llm_idx = await llm_disambiguate(query, cand)
+            if llm_idx is not None:
+                return {**cand[llm_idx],
+                        "score": best_below["score"] if best_below else 0,
+                        "via": "llm"}
+        return None
+
+    # No explicit brand → fall back to global search and LLM over preferred + global
     full_r = _match_in_subset(effective_query, index)
     if full_r:
         idx, score = full_r
@@ -347,7 +364,6 @@ async def match_single(query: str, index: List[Dict]) -> Optional[Dict]:
         if not best_below or score > best_below["score"]:
             best_below = {**index[idx], "score": score, "via": "fuzzy-low"}
 
-    # LLM fallback — focused candidates: top 3 from each preferred brand + top 5 global
     candidates: List[Dict] = []
     seen_ids = set()
 
