@@ -1,0 +1,142 @@
+{
+  "theme_and_archetype": {
+    "theme": "light",
+    "archetype": "Archetype 4: Swiss & High-Contrast (adapted for Corporate B2B)",
+    "description": "A serious, industrial, trustworthy B2B wholesale portal. Designed to project authority, precision, and efficiency. It avoids the playful 'startup' look in favor of a clean, structured, data-first environment suitable for construction, HVAC, and plumbing material buyers."
+  },
+  "typography": {
+    "primary_font": "IBM Plex Sans",
+    "secondary_font": "IBM Plex Sans",
+    "heading_font_weight": "font-bold",
+    "body_font_weight": "font-normal",
+    "scales": {
+      "h1": "text-3xl sm:text-4xl tracking-tight text-[#1E3A5F]",
+      "h2": "text-2xl sm:text-3xl tracking-tight text-[#1E3A5F]",
+      "h3": "text-xl sm:text-2xl font-semibold text-[#1F2937]",
+      "h4": "text-lg font-semibold text-[#1F2937]",
+      "body": "text-sm sm:text-base text-[#1F2937] leading-relaxed",
+      "small_labels": "text-xs uppercase tracking-[0.1em] font-medium text-[#4B5563]"
+    },
+    "notes": "Use IBM Plex Sans for a highly legible, technical, and industrial feel. Headings should be tight and robust. Avoid centering text except for the main entry/login card. Tables and data must be strictly left-aligned (or right-aligned for currency)."
+  },
+  "colors": {
+    "background": {
+      "main": "#F8FAFC",
+      "card": "#FFFFFF",
+      "overlay": "rgba(30, 58, 95, 0.5)"
+    },
+    "brand": {
+      "primary_navy": "#1E3A5F",
+      "accent_orange": "#F97316"
+    },
+    "text": {
+      "primary": "#1F2937",
+      "secondary": "#4B5563",
+      "muted": "#9CA3AF",
+      "inverse": "#FFFFFF"
+    },
+    "ui": {
+      "border": "#E2E8F0",
+      "divider": "#F1F5F9",
+      "hover_bg": "#F1F5F9"
+    },
+    "status": {
+      "success": "#10B981",
+      "warning": "#F59E0B",
+      "error": "#EF4444",
+      "info": "#3B82F6"
+    }
+  },
+  "layout_spacing": {
+    "container": "max-w-7xl mx-auto px-4 sm:px-6 lg:px-8",
+    "spacing_scale": {
+      "section": "py-12 sm:py-16",
+      "card_padding": "p-6",
+      "table_cell": "px-4 py-3",
+      "form_gap": "gap-4"
+    },
+    "grid_strategy": "Control Room Grid. Dense, organized, high utility. Use grid-cols-1 md:grid-cols-4 or 12-col grids for dashboards. Make sure items utilize all available space.",
+    "borders_and_radius": "Strictly geometric with subtle softening: rounded-md (6px) or rounded-lg (8px). 1px solid borders (#E2E8F0) to define sections. Very subtle shadows (shadow-sm) on cards, no heavy or colored shadows."
+  },
+  "components": {
+    "buttons": {
+      "primary": "bg-[#F97316] text-white hover:bg-[#EA580C] transition-colors rounded-md px-4 py-2 font-medium shadow-sm",
+      "secondary": "bg-[#1E3A5F] text-white hover:bg-[#172B4D] transition-colors rounded-md px-4 py-2 font-medium shadow-sm",
+      "outline": "border border-[#E2E8F0] text-[#1F2937] hover:bg-[#F8FAFC] transition-colors rounded-md px-4 py-2 font-medium",
+      "ghost": "text-[#4B5563] hover:text-[#1E3A5F] hover:bg-[#F1F5F9] transition-colors rounded-md px-4 py-2"
+    },
+    "inputs": {
+      "default": "border border-[#E2E8F0] rounded-md px-3 py-2 text-sm focus:ring-2 focus:ring-[#F97316] focus:border-[#F97316] bg-white text-[#1F2937] placeholder-[#9CA3AF]"
+    },
+    "tables": {
+      "header": "bg-[#F8FAFC] text-[#4B5563] text-xs uppercase tracking-wider font-semibold border-b border-[#E2E8F0] text-left",
+      "row": "border-b border-[#F1F5F9] hover:bg-[#F8FAFC] transition-colors",
+      "cell": "text-sm text-[#1F2937]"
+    },
+    "cards": {
+      "default": "bg-white border border-[#E2E8F0] rounded-lg shadow-sm overflow-hidden"
+    }
+  },
+  "pages_and_views": {
+    "Customer_Entry_View": {
+      "description": "Login-less entry point. Full screen or large centered card over an industrial background.",
+      "layout": "Flex center, dark navy or image background with an overlay, crisp white card in the center.",
+      "elements": [
+        "Company Logo / PRAMID Header",
+        "Form: Name, Company, Phone",
+        "Primary CTA: 'Fiyatlandırma Sistemine Giriş' (Orange)"
+      ]
+    },
+    "Bulk_Pricing_Workspace": {
+      "description": "The core tool. Highly functional, dashboard-like layout.",
+      "layout": "Sticky header. Two-column layout on large screens: Left/Top for Query Input, Right/Bottom for Results and Totals.",
+      "elements": [
+        "Header: User info, 'Yeni Sorgu' button.",
+        "Input Area: Tabs for 'Metin ile Giriş' (Textarea) and 'Excel Yükle'.",
+        "Results Table: Dense data table showing Matches, Brand, Qty, List Price, Discount, Cash Price, Card Price.",
+        "Totals Card: Sticky or prominent card showing Grand Totals (List, Cash, Card) and 'PDF İndir' / 'Excel İndir' CTAs (Orange)."
+      ]
+    },
+    "Admin_Dashboard": {
+      "description": "Management interface.",
+      "layout": "Sidebar navigation (Navy background, white text) + Main content area (Light background).",
+      "elements": [
+        "Sidebar: Markalar, İskontolar, Excel Şablonları, Teklif Talepleri.",
+        "Data Tables: CRUD operations for brands, discount matrices.",
+        "Excel Mapping UI: Two-column mapper to align uploaded columns to database fields."
+      ]
+    }
+  },
+  "media_and_icons": {
+    "icon_library": "lucide-react",
+    "icon_usage": "Use stroke-width 2, clean technical icons (e.g., FileSpreadsheet, Package, Calculator, Download, Settings).",
+    "images": [
+      {
+        "url": "https://images.unsplash.com/photo-1771530789155-b1f03fbf82b5?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA1OTV8MHwxfHNlYXJjaHwxfHxpbmR1c3RyaWFsJTIwd2FyZWhvdXNlJTIwaW50ZXJpb3J8ZW58MHx8fHwxNzgxNDUyOTMzfDA&ixlib=rb-4.1.0&q=85",
+        "category": "background",
+        "description": "Clean, modern industrial warehouse interior. Use as a subtle background for the Customer Entry View with a dark navy or white overlay (e.g., bg-white/90)."
+      },
+      {
+        "url": "https://images.unsplash.com/photo-1542274368-443d694d79aa?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NTY2OTV8MHwxfHNlYXJjaHwxfHxIVkFDJTIwcGlwZXMlMjBpbmR1c3RyaWFsfGVufDB8fHx8MTc4MTQ1MjkzM3ww&ixlib=rb-4.1.0&q=85",
+        "category": "empty_state",
+        "description": "Industrial HVAC pipes. Can be used in empty states or banner areas inside the admin panel to reinforce the industry."
+      }
+    ]
+  },
+  "animations": {
+    "strategy": "Minimal and functional.",
+    "hover": "Subtle background color shifts on rows and buttons. No scaling or floating effects.",
+    "transitions": "Fast (150ms ease-in-out) for dropdowns and tabs."
+  },
+  "testing": {
+    "requirements": "All interactive elements, form inputs, buttons, and key data cells MUST include a 'data-testid' attribute using kebab-case and role-based naming (e.g., 'customer-entry-submit-btn', 'bulk-query-textarea', 'export-pdf-btn')."
+  },
+  "instructions_to_main_agent": [
+    "Ensure Shadcn UI components are heavily customized to fit the Corporate Navy (#1E3A5F) and Orange (#F97316) palette.",
+    "Prioritize data density in tables; avoid excessive padding in table cells to allow 30-50 items to be reviewed quickly.",
+    "Use 'IBM Plex Sans' for all text to establish a highly technical, industrial aesthetic.",
+    "The Customer Entry page should not require a password, just Name, Company, Phone, functioning as a gate.",
+    "Implement a clear UI for manual Excel column mapping in the Admin Panel.",
+    "Do not use dark mode. Stick strictly to the light theme with #F8FAFC background."
+  ]
+}
